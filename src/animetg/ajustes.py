@@ -8,6 +8,7 @@ _OPCIONES = {
     'idioma_titulo': ('romaji', 'english'),
     'idioma_sinopsis': ('es', 'en'),
     'repetidos': ('mover', 'reemplazar'),
+    'al_cerrar': ('salir', 'bandeja'),
 }
 _RANGOS = {
     'conexiones': (1, 16),
@@ -20,6 +21,7 @@ _RANGOS = {
 class Ajustes:
     carpeta_subir: str = r'R:\Anime\Subir'
     carpeta_subidos: str = r'R:\Anime\Subidos'
+    al_cerrar: str = 'salir'
     carpeta_telegram: str = 'Anime'
     idioma_titulo: str = 'romaji'
     idioma_sinopsis: str = 'es'

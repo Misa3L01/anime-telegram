@@ -43,6 +43,38 @@ async def test_ajustes_invalidos_devuelven_errores(cliente_web):
     assert datos['errores'] and datos['ajustes']['idioma_titulo'] == 'english' and datos['ajustes']['conexiones'] == 8
 
 
+async def test_api_activa_y_desactiva_apagado_al_finalizar(cliente_web):
+    headers = {'X-Token': 'secreto'}
+    r = await cliente_web.post('/api/apagado-finalizar', json={'activo': True}, headers=headers)
+    assert r.status == 200
+    estado = await cliente_web.get('/api/estado', headers=headers)
+    assert (await estado.json())['estado']['apagado_armado'] is True
+
+    r = await cliente_web.post('/api/apagado-finalizar', json={'activo': False}, headers=headers)
+    assert r.status == 200
+    estado = await cliente_web.get('/api/estado', headers=headers)
+    assert (await estado.json())['estado']['apagado_armado'] is False
+
+    r = await cliente_web.post('/api/apagado-finalizar', json={'activo': 'si'}, headers=headers)
+    assert r.status == 400
+
+
+async def test_guardar_ajuste_de_bandeja_notifica_a_la_aplicacion(tmp_path, sin_red):
+    s = Servicio(Rutas(tmp_path / 'data'), CredencialesMemoria(), lambda *a: ClienteDemo(*a))
+    await s.iniciar(vigilar=False)
+    cambios = []
+    try:
+        async with TestClient(TestServer(crear_app(s, 'secreto', al_cambiar_bandeja=cambios.append))) as cliente:
+            r = await cliente.put('/api/ajustes', json={'al_cerrar': 'bandeja'},
+                                  headers={'X-Token': 'secreto'})
+            assert r.status == 200 and cambios == [True]
+            r = await cliente.put('/api/ajustes', json={'al_cerrar': 'salir'},
+                                  headers={'X-Token': 'secreto'})
+            assert r.status == 200 and cambios == [True, False]
+    finally:
+        await s.detener()
+
+
 async def test_api_hash_con_formato_malo(cliente_web):
     r = await cliente_web.post('/api/sesion/api', json={'api_id': '12', 'api_hash': 'corto'},
                                headers={'X-Token': 'secreto'})

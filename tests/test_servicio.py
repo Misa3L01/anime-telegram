@@ -242,3 +242,55 @@ async def test_error_en_un_archivo_no_frena_a_los_demas(servicio, videos, monkey
     assert estados == {'Sousou no Frieren - 01.mp4': ('error', 'Telegram no responde')}
     assert canal(s, FRIEREN)[-1] == 'Temporada 1 · Episodio 02'
     assert (s.ajustes.entrada / 'Sousou no Frieren - 01.mp4').exists()  # se queda para reintentar
+
+
+async def test_apagado_se_programa_solo_despues_de_completar_la_cola(servicio, videos, monkeypatch):
+    s = servicio
+    comandos = []
+    monkeypatch.setattr(s, '_ejecutar_apagado', lambda *args: comandos.append(args))
+
+    await s.configurar_apagado(True)
+    assert comandos == []
+    await poner(s, videos, ('Sousou no Frieren - 01.mp4', 'mp4'))
+
+    assert comandos == [('/s', '/t', '60')]
+    assert s.apagado_armado and s.apagado_programado
+    await s.configurar_apagado(False)
+    assert comandos[-1] == ('/a',)
+    assert not s.apagado_armado and not s.apagado_programado
+
+
+async def test_apagado_no_se_programa_si_hay_un_error(servicio, videos, monkeypatch):
+    s = servicio
+    comandos = []
+    monkeypatch.setattr(s, '_ejecutar_apagado', lambda *args: comandos.append(args))
+
+    async def fallar(*_args, **_kwargs):
+        raise RuntimeError('Telegram no responde')
+
+    monkeypatch.setattr(s.canales, 'subir', fallar)
+    await s.configurar_apagado(True)
+    await poner(s, videos, ('Sousou no Frieren - 01.mp4', 'mp4'))
+
+    assert comandos == []
+    assert s.apagado_armado and not s.apagado_programado
+    assert any(i.estado == 'error' for i in s.items.values())
+
+
+async def test_archivo_nuevo_cancela_el_apagado_programado(servicio, videos, monkeypatch):
+    s = servicio
+    comandos = []
+    monkeypatch.setattr(s, '_ejecutar_apagado', lambda *args: comandos.append(args))
+    archivo = s.ajustes.entrada / 'Sousou no Frieren - 03.mp4'
+    archivo.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(videos['mp4'], archivo)
+    s._previos[archivo] = archivo.stat().st_size
+    s.apagado_armado = True
+    s.apagado_programado = True
+    s._apagado_tuvo_trabajos = True
+
+    await s.escanear()
+
+    assert comandos == [('/a',)]
+    assert not s.apagado_programado and s.apagado_armado
+    assert len(s._apagado_requeridos) == 1

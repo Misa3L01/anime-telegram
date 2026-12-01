@@ -35,6 +35,7 @@ class Motor(threading.Thread):
         self.error: Exception | None = None
         self.servicio: Servicio | None = None
         self.al_mostrar = None
+        self.al_cambiar_bandeja = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._parar: asyncio.Event | None = None
 
@@ -67,7 +68,10 @@ class Motor(threading.Thread):
         else:
             self.servicio = Servicio(self.rutas)
         await self.servicio.iniciar()
-        app = servidor.crear_app(self.servicio, self.token, al_mostrar=lambda: self.al_mostrar and self.al_mostrar())
+        app = servidor.crear_app(
+            self.servicio, self.token,
+            al_mostrar=lambda: self.al_mostrar and self.al_mostrar(),
+            al_cambiar_bandeja=lambda visible: self.al_cambiar_bandeja and self.al_cambiar_bandeja(visible))
         runner, self.puerto = await servidor.iniciar(app, self.puerto)
         self.listo.set()
         await self._parar.wait()
@@ -133,12 +137,50 @@ def main(argv: list[str] | None = None) -> None:
     import webview
     ventana = webview.create_window(NOMBRE_APP, motor.url, width=1320, height=860, min_size=(1040, 680),
                                     background_color='#0d0f14', minimized=args.minimizado, text_select=True)
+    bandeja: dict = {'icono': None}
+    salida_bandeja = threading.Event()
 
     def mostrar():
         ventana.restore()
         ventana.show()
 
+    def mostrar_desde_bandeja(_icono, _item):
+        mostrar()
+
+    def salir_desde_bandeja(_icono, _item):
+        mostrar()
+        if motor.servicio and motor.servicio.ocupado:
+            confirmado = ventana.create_confirmation_dialog(
+                'Hay una subida en curso',
+                'Si cierras ahora se cancela, y el episodio se vuelve a subir la próxima vez que abras la aplicación.')
+            if not confirmado:
+                return
+        salida_bandeja.set()
+        ventana.destroy()
+
+    def cambiar_bandeja(visible: bool):
+        icono = bandeja['icono']
+        if visible and icono is None:
+            import pystray
+            from PIL import Image
+
+            menu = pystray.Menu(
+                pystray.MenuItem('Abrir Anime Telegram', mostrar_desde_bandeja, default=True),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem('Salir', salir_desde_bandeja))
+            icono = pystray.Icon(NOMBRE_APP, Image.open(ICONO).convert('RGBA'), NOMBRE_APP, menu=menu)
+            bandeja['icono'] = icono
+            icono.run_detached()
+        elif not visible and icono is not None:
+            icono.stop()
+            bandeja['icono'] = None
+
     def al_cerrar():
+        if salida_bandeja.is_set():
+            return True
+        if motor.servicio and motor.servicio.ajustes.al_cerrar == 'bandeja' and bandeja['icono']:
+            ventana.hide()
+            return False
         if motor.servicio and motor.servicio.ocupado:
             return ventana.create_confirmation_dialog(
                 'Hay una subida en curso',
@@ -146,9 +188,14 @@ def main(argv: list[str] | None = None) -> None:
         return True
 
     motor.al_mostrar = mostrar
+    motor.al_cambiar_bandeja = cambiar_bandeja
+    if motor.servicio and motor.servicio.ajustes.al_cerrar == 'bandeja':
+        cambiar_bandeja(True)
     ventana.events.closing += al_cerrar
     try:
         webview.start(gui='edgechromium', private_mode=False, storage_path=str(rutas.webview), icon=str(ICONO))
     finally:
+        if bandeja['icono']:
+            bandeja['icono'].stop()
         motor.detener()
         rutas.instancia.unlink(missing_ok=True)
