@@ -92,6 +92,13 @@ function confirmar(titulo, texto, boton = 'Aceptar') {
   });
 }
 
+function actualizarCuentaApagado() {
+  const cuenta = $('#cuenta-apagado');
+  if (cuenta && S.estado?.apagado_hasta) {
+    cuenta.textContent = Math.max(0, Math.ceil(S.estado.apagado_hasta - Date.now() / 1000));
+  }
+}
+
 async function accion(boton, trabajo, exito) {
   if (boton) boton.disabled = true;
   try {
@@ -144,6 +151,7 @@ function pintarVista() {
 }
 $$('.menu button').forEach(b => b.onclick = () => irA(b.dataset.vista));
 window.addEventListener('hashchange', () => { if (location.hash.slice(1) !== S.vista) irA(location.hash.slice(1)); });
+setInterval(actualizarCuentaApagado, 1000);
 
 /* ================================================================ barra lateral */
 function pintarCuenta() {
@@ -174,10 +182,14 @@ function pintarPanel() {
   if (!e) return;
   $('#subtitulo-vista').innerHTML = `Vigilando <b>${esc(e.carpeta)}</b>`;
   $('#acciones-vista').innerHTML = `
+    <label class="interruptor" title="Apagar Windows cuando la cola se haya subido sin errores">
+      <input type="checkbox" id="apagado" ${e.apagado_armado ? 'checked' : ''}><span class="pista"></span>Apagar al finalizar</label>
     <label class="interruptor" title="Subir los capítulos apenas aparecen en la carpeta">
       <input type="checkbox" id="auto" ${e.automatica ? 'checked' : ''}><span class="pista"></span>Subida automática</label>
     <button class="boton" id="b-pausa"></button>
     <button class="boton" data-abrir="subir">${icono('carpeta')}Abrir carpeta</button>`;
+  $('#apagado').onchange = ev => accion(null, () => api('POST', '/api/apagado-finalizar', { activo: ev.target.checked }),
+    ev.target.checked ? 'Apagado al finalizar activado' : 'Apagado al finalizar desactivado');
   $('#auto').onchange = ev => accion(null, () => api('PUT', '/api/ajustes', { subida_automatica: ev.target.checked }),
     ev.target.checked ? 'Subida automática activada' : 'Subida automática desactivada');
   $('#b-pausa').onclick = ev => accion(ev.currentTarget, () => api('POST', '/api/pausar', { pausado: !S.estado.pausado }));
@@ -204,6 +216,7 @@ function actualizarPanel() {
   if (S.vista !== 'panel' || !$('#lista-cola')) return;
   const e = S.estado;
   $('#b-pausa').innerHTML = e.pausado ? `${icono('play')}Reanudar` : `${icono('pausa')}Pausar`;
+  $('#apagado').checked = e.apagado_armado;
   $('#auto').checked = e.automatica;
   pintarBanners();
   pintarActual();
@@ -230,11 +243,25 @@ function pintarBanners() {
       <strong>${pend} archivo${pend > 1 ? 's' : ''} sin reconocer</strong><p>Elige a qué anime corresponde${pend > 1 ? 'n' : ''} y se ${pend > 1 ? 'suben' : 'sube'} solo${pend > 1 ? 's' : ''}.</p></div>
       <button class="boton" data-ir="pendientes">Revisar</button></div>`);
   }
+  if (e.apagado_programado) {
+    b.push(`<div class="banner aviso"><div class="icono-banner">${icono('reloj')}</div><div>
+      <strong>Apagado en <span id="cuenta-apagado"></span> segundos</strong>
+      <p>Se apagará Windows si no cancelas antes.</p></div>
+      <button class="boton peligro" id="b-cancelar-apagado">Cancelar apagado</button></div>`);
+  }
+  if (e.apagado_error) {
+    b.push(`<div class="banner aviso"><div class="icono-banner">${icono('alerta')}</div><div>
+      <strong>No se pudo completar el apagado automático</strong><p>${esc(e.apagado_error)}</p></div></div>`);
+  }
   const caja = $('#banners');
   caja.innerHTML = b.join('');
   caja.hidden = !b.length;
   $$('[data-login]', caja).forEach(x => x.onclick = abrirLogin);
   $$('[data-ir]', caja).forEach(x => x.onclick = () => irA(x.dataset.ir));
+  const cancelarApagado = $('#b-cancelar-apagado', caja);
+  if (cancelarApagado) cancelarApagado.onclick = ev => accion(ev.currentTarget,
+    () => api('POST', '/api/apagado-finalizar', { activo: false }), 'Apagado cancelado');
+  actualizarCuentaApagado();
 }
 
 function nombreItem(i) {
@@ -609,6 +636,7 @@ async function pintarAjustes() {
       ${programa('ffmpeg')}${programa('ffprobe')}${programa('siete_zip')}
     </section>
     <section class="tarjeta"><header><h2>${icono('panel')}Windows y apariencia</h2></header>
+      ${lista('al_cerrar', 'Al cerrar la ventana (X)', 'Elige si cerrar la aplicación o dejarla en la bandeja del sistema.', [['salir', 'Cerrar la aplicación'], ['bandeja', 'Minimizar a la bandeja']])}
       ${llave('', 'Acceso en el escritorio', 'Ícono para abrir la aplicación.', d.accesos.escritorio, 'data-acceso="escritorio"')}
       ${llave('', 'Acceso en el menú Inicio', 'Para encontrarla buscando "Anime Telegram".', d.accesos.inicio, 'data-acceso="inicio"')}
       ${llave('', 'Iniciar con Windows', 'Se abre minimizada al prender la PC y sigue vigilando la carpeta.', d.accesos.arranque, 'data-acceso="arranque"')}

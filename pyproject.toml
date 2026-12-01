@@ -15,6 +15,7 @@ dependencies = [
     "pillow>=10",
     "aiohttp>=3.9",
     "pywebview>=5",
+    "pystray>=0.19",
     "keyring>=24",
     "rich>=13",
 ]

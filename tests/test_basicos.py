@@ -24,6 +24,16 @@ def test_ajustes_ignoran_claves_desconocidas(tmp_path):
     assert Ajustes.cargar(tmp_path / 'ajustes.json').conexiones == 4
 
 
+def test_ajuste_al_cerrar_y_valida_bandeja(tmp_path):
+    a = Ajustes()
+    assert a.al_cerrar == 'salir'
+    assert not a.actualizar({'al_cerrar': 'bandeja'})
+    a.guardar(tmp_path / 'ajustes.json')
+    assert Ajustes.cargar(tmp_path / 'ajustes.json').al_cerrar == 'bandeja'
+    assert a.actualizar({'al_cerrar': 'otro'}) == ['al_cerrar: debe ser uno de salir, bandeja']
+    assert a.al_cerrar == 'bandeja'
+
+
 # --- traductor ---
 class _Cache:
     def __init__(self):

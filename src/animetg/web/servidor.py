@@ -22,7 +22,7 @@ def _linea_log(linea: str) -> dict | None:
     return {'fecha': m.group(1), 'nivel': m.group(2), 'mensaje': m.group(3)} if m else None
 
 
-def crear_app(servicio, token: str, al_mostrar=None) -> web.Application:
+def crear_app(servicio, token: str, al_mostrar=None, al_cambiar_bandeja=None) -> web.Application:
     @web.middleware
     async def seguridad(request: web.Request, handler):
         if request.host.split(':')[0] not in ('127.0.0.1', 'localhost'):
@@ -113,6 +113,14 @@ def crear_app(servicio, token: str, al_mostrar=None) -> web.Application:
         s.cancelar_actual()
         return ok()
 
+    @rutas.post('/api/apagado-finalizar')
+    async def apagado_finalizar(request):
+        activar = (await cuerpo(request)).get('activo', False)
+        if not isinstance(activar, bool):
+            raise ValueError('activo debe ser verdadero o falso')
+        await s.configurar_apagado(activar)
+        return ok()
+
     @rutas.post('/api/items/{id}/{accion}')
     async def accion_item(request):
         item_id, accion = request.match_info['id'], request.match_info['accion']
@@ -164,6 +172,8 @@ def crear_app(servicio, token: str, al_mostrar=None) -> web.Application:
     @rutas.put('/api/ajustes')
     async def guardar_ajustes(request):
         errores = await s.guardar_ajustes(await cuerpo(request))
+        if al_cambiar_bandeja:
+            al_cambiar_bandeja(s.ajustes.al_cerrar == 'bandeja')
         return web.json_response({'ok': not errores, 'errores': errores, 'ajustes': s.ajustes.como_dict()})
 
     @rutas.post('/api/accesos')

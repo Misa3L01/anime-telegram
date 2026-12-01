@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import shutil
+import subprocess
 import time
 import uuid
 from dataclasses import dataclass
@@ -101,6 +102,13 @@ class Servicio:
         self._tareas: list[asyncio.Task] = []
         self._tarea_item: asyncio.Task | None = None
         self._manejador_log: logging.Handler | None = None
+        self.apagado_armado = False
+        self.apagado_programado = False
+        self.apagado_hasta: float | None = None
+        self.apagado_error: str | None = None
+        self._apagado_requeridos: set[str] = set()
+        self._apagado_tuvo_trabajos = False
+        self._copiando = False
 
     # ------------------------------------------------------------------ ciclo de vida
     async def iniciar(self, vigilar: bool = True) -> None:
@@ -160,7 +168,7 @@ class Servicio:
     async def escanear(self) -> bool:
         """Agrega lo nuevo, quita lo que ya no está. Devuelve True si algo se sigue copiando."""
         actuales = await asyncio.to_thread(_listar, self.ajustes.entrada)
-        cambios = False
+        cambios = agregados = False
         for item in list(self.items.values()):
             if item.ruta not in actuales and item.estado not in EN_CURSO:
                 del self.items[item.id]
@@ -174,12 +182,18 @@ class Servicio:
         for ruta in sorted(listos):
             item = Item(uuid.uuid4().hex[:10], ruta, actuales[ruta])
             self.items[item.id] = item
-            cambios = True
+            self._registrar_apagado_item(item)
+            cambios = agregados = True
         if cambios:
             self._publicar_cola()
         for item in [i for i in self.items.values() if i.estado == 'analizando']:
             await self._analizar(item)
-        return len(listos) < len(nuevos)
+        self._copiando = len(listos) < len(nuevos)
+        if self.apagado_programado and (self._copiando or agregados):
+            await self._cancelar_apagado()
+        if not self._copiando:
+            await self._comprobar_apagado()
+        return self._copiando
 
     async def _analizar(self, item: Item) -> None:
         try:
@@ -259,6 +273,7 @@ class Servicio:
                     log.info('Ya estaba subido, se mueve a _repetidos: %s', item.ruta.name)
                     await asyncio.to_thread(self._mover, item.ruta, Path('_repetidos'))
                     self.items.pop(item.id, None)
+                    self._completar_apagado_item(item)
                     return
             self._cambiar(item, 'preparando')
             log.info('%s · %s · %s (%s)', serie, res.ubicacion, item.ruta.name, item.plan.motivo)
@@ -285,6 +300,7 @@ class Servicio:
             log.info('Subido: %s · %s (%s, %.1f MB/s).', serie, res.ubicacion, _duracion(segundos),
                      item.tamano / 1024 / 1024 / max(segundos, 0.001))
             self.items.pop(item.id, None)
+            self._completar_apagado_item(item)
             self.bus.publicar('series', {'raiz': res.raiz['id']})
             await self._reordenar_si_corresponde(res.raiz['id'])
         except asyncio.CancelledError:
@@ -298,6 +314,7 @@ class Servicio:
             self.actual = None
             self._publicar_cola()
             self._publicar_estado()
+            await self._comprobar_apagado()
 
     async def _reordenar_si_corresponde(self, raiz_id: int) -> None:
         """Si llegó algo que va antes de lo ya subido, se reacomoda cuando no queda nada más de esa serie."""
@@ -404,6 +421,69 @@ class Servicio:
     def cancelar_actual(self) -> None:
         if self._tarea_item and not self._tarea_item.done():
             self._tarea_item.cancel()
+
+    def _registrar_apagado_item(self, item: Item) -> None:
+        if self.apagado_armado:
+            self._apagado_requeridos.add(item.id)
+            self._apagado_tuvo_trabajos = True
+
+    def _completar_apagado_item(self, item: Item) -> None:
+        self._apagado_requeridos.discard(item.id)
+
+    async def configurar_apagado(self, activar: bool) -> None:
+        if activar and not self.apagado_armado:
+            self.apagado_armado = True
+            self._apagado_requeridos = set(self.items)
+            self._apagado_tuvo_trabajos = bool(self._apagado_requeridos)
+            self.apagado_error = None
+        elif not activar:
+            self.apagado_armado = False
+            self._apagado_requeridos.clear()
+            self._apagado_tuvo_trabajos = False
+            if self.apagado_programado:
+                await self._cancelar_apagado()
+            else:
+                self.apagado_error = None
+        self._publicar_estado()
+
+    @staticmethod
+    def _ejecutar_apagado(*argumentos: str) -> None:
+        if os.name != 'nt':
+            raise RuntimeError('El apagado automático solo está disponible en Windows.')
+        resultado = subprocess.run(['shutdown.exe', *argumentos], capture_output=True, text=True, check=False)
+        if resultado.returncode:
+            detalle = (resultado.stderr or resultado.stdout or 'Windows rechazó el comando.').strip()
+            raise RuntimeError(detalle)
+
+    async def _cancelar_apagado(self) -> None:
+        try:
+            await asyncio.to_thread(self._ejecutar_apagado, '/a')
+        except (OSError, RuntimeError) as e:
+            self.apagado_error = f'No se pudo cancelar el apagado: {e}'
+            log.exception('No se pudo cancelar el apagado programado.')
+        else:
+            self.apagado_programado = False
+            self.apagado_hasta = None
+            self.apagado_error = None
+            log.info('Apagado automático cancelado.')
+        self._publicar_estado()
+
+    async def _comprobar_apagado(self) -> None:
+        if (not self.apagado_armado or self.apagado_programado or not self._apagado_tuvo_trabajos
+                or self._apagado_requeridos or self.items or self.actual or self._copiando):
+            return
+        try:
+            await asyncio.to_thread(self._ejecutar_apagado, '/s', '/t', '60')
+        except (OSError, RuntimeError) as e:
+            self.apagado_armado = False
+            self.apagado_error = f'No se pudo programar el apagado: {e}'
+            log.exception('No se pudo programar el apagado automático.')
+        else:
+            self.apagado_programado = True
+            self.apagado_hasta = time.time() + 60
+            self.apagado_error = None
+            log.warning('La cola terminó correctamente. Windows se apagará en 60 segundos.')
+        self._publicar_estado()
 
     def reintentar(self, item_id: str) -> None:
         item = self.items.get(item_id)
@@ -534,6 +614,10 @@ class Servicio:
             'usuario': self.conexion.usuario,
             'pausado': self.pausado,
             'automatica': self.ajustes.subida_automatica,
+            'apagado_armado': self.apagado_armado,
+            'apagado_programado': self.apagado_programado,
+            'apagado_hasta': self.apagado_hasta,
+            'apagado_error': self.apagado_error,
             'carpeta': str(self.ajustes.entrada),
             'actual': self.actual.id if self.actual else None,
             'programas': {n: self.ajustes.programa_disponible(n) for n in ('ffmpeg', 'ffprobe', 'siete_zip')},
